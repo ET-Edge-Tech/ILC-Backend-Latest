@@ -1,0 +1,834 @@
+// ILC Member Portal database. Field names stay snake_case so the API JSON matches the docs.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  CEO
+  ADMIN
+  SUPER_ADMIN
+}
+
+enum ProfileStatus {
+  PENDING
+  SUBMITTED
+  APPROVED
+  DELETED // soft delete
+}
+
+enum InviteStatus {
+  sent
+  pending
+}
+
+// An ILC event (booked inside the portal) or an ET Edge event (the member only says "I'm interested").
+enum MeetingStatus {
+  PENDING
+  ACCEPTED
+  DECLINED
+  CANCELLED
+  RESCHEDULED
+}
+
+enum EventKind {
+  ILC
+  ET_EDGE
+}
+
+// Where an "I'm interested" request stands with the relationship manager.
+enum InterestStatus {
+  NEW
+  CONTACTED
+  DONE
+}
+
+// A member's own photo from an event: waits for their relationship manager, then goes into the gallery or is turned down.
+enum PhotoStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum BookingStatus {
+  CONFIRMED
+  WAITLIST
+}
+
+model User {
+  id                    String        @id @default(uuid()) @db.Uuid
+  email                 String        @unique
+  password_hash         String
+  name                  String
+  title                 String?
+  initials              String?
+  role                  UserRole      @default(CEO)
+  is_first_login        Boolean       @default(true)
+  profile_status        ProfileStatus @default(PENDING)
+  gf_entry_id           Int?
+  spoc_id               String?       @db.Uuid
+  photo_url             String?
+  phone                 String?
+  linkedin_url          String?
+  organisation          String?
+  industry_id           String?       @db.Uuid
+  bio                   String?
+  membership_start      DateTime?     @db.Date
+  membership_end        DateTime?     @db.Date
+  invite_status         InviteStatus  @default(sent)
+  pending_temp_password String?
+  form_data             Json?
+  answer_edits          Json? // answers an Admin corrected; they win over WordPress and form_data
+  can_sign_in           Boolean       @default(true) // false: the account is switched off (nothing is deleted)
+  failed_logins         Int           @default(0) // wrong passwords in a row (reset by a good sign-in)
+  locked_until          DateTime? // too many wrong passwords: no sign-in until then
+  sessions_valid_after  DateTime? // sign-ins made before this moment no longer work ("sign out of all devices", new password)
+  last_active_at        DateTime? // staff: last request, for the 2-hour idle sign-out
+  permission_overrides  Json? // per-person changes to the default permissions, e.g. {"events.manage": true}
+  calendar_token        String?       @unique // secret part of the personal calendar link
+  meetings_hidden       Boolean       @default(false) // true: not offered for meeting requests
+  whatsapp_enabled      Boolean       @default(true) // false: no WhatsApp notices (the member switched them off)
+  created_at            DateTime      @default(now())
+  updated_at            DateTime      @updatedAt
+
+  spoc               Spoc?                 @relation(fields: [spoc_id], references: [id], onDelete: SetNull)
+  industry           Industry?             @relation(fields: [industry_id], references: [id], onDelete: SetNull)
+  et_edge_interests  EtEdgeInterest[]
+  event_photos       EventPhoto[]
+  meetings_asked     Meeting[]             @relation("meetingRequester")
+  meetings_received  Meeting[]             @relation("meetingRecipient")
+  meeting_slots      MeetingSlot[]
+  facts              MemberFacts?
+  news_saves         NewsSave[]
+  magazine_reads     MagazineProgress[]
+  whatsapp_sends     WhatsappSend[]
+  news_comments      NewsComment[]
+  password_resets    PasswordReset[]
+  audit_logs         AuditLog[]
+  events_created     Event[]
+  bookings           Booking[]
+  rsvp_no            RsvpNo[]
+  messages_sent      MemberMessage[]       @relation("sender")
+  messages_received  MemberMessage[]       @relation("recipient")
+  notifications      Notification[]
+  announcements      Announcement[]
+  resources          Resource[]
+  glimpses           Glimpse[]
+  glimpse_bookmarks  GlimpseBookmark[]
+  gf_draft           GfDraftProgress?
+  wp_bridge_sessions WpBridgeSession[]
+  ops                MemberOps?
+  ops_resolutions    OpsSignalResolution[]
+  ops_notes          OpsNote[]
+  interests          MemberInterest[]
+  ops_reminders      OpsReminder[]
+  ops_plan_items     OpsPlanItem[]
+  benefit_uses       BenefitUse[]
+
+  @@index([spoc_id])
+  @@index([industry_id])
+  @@index([role, profile_status])
+  @@map("users")
+}
+
+model Spoc {
+  id                    String       @id @default(uuid()) @db.Uuid
+  name                  String
+  title                 String?
+  email                 String?      @unique
+  phone                 String?
+  photo_url             String?
+  password_hash         String?
+  is_first_login        Boolean      @default(true)
+  invite_status         InviteStatus @default(sent)
+  pending_temp_password String?
+  can_sign_in           Boolean      @default(true) // false: the account is switched off (nothing is deleted)
+  failed_logins         Int          @default(0) // wrong passwords in a row (reset by a good sign-in)
+  locked_until          DateTime? // too many wrong passwords: no sign-in until then
+  sessions_valid_after  DateTime? // sign-ins made before this moment no longer work ("sign out of all devices", new password)
+  last_active_at        DateTime? // staff: last request, for the 2-hour idle sign-out
+  permission_overrides  Json? // per-person changes to the default permissions, e.g. {"events.manage": true}
+  whatsapp_enabled      Boolean      @default(true) // the relationship manager's own WhatsApp notices (they can switch them off)
+  created_at            DateTime     @default(now())
+
+  users          User[]
+  notifications  Notification[]
+  task_states    SpocTaskState[]
+  whatsapp_sends WhatsappSend[]
+
+  @@map("spocs")
+}
+
+// Staff 2-step sign-in: after the right password, a 6-digit code is emailed. The code is stored scrambled.
+model LoginChallenge {
+  id         String   @id @default(uuid()) @db.Uuid
+  user_id    String?  @db.Uuid // an Admin or Super Admin, or
+  spoc_id    String?  @db.Uuid // a relationship manager
+  code_hash  String
+  attempts   Int      @default(0)
+  sends      Int      @default(1)
+  used       Boolean  @default(false)
+  expires_at DateTime
+  created_at DateTime @default(now())
+
+  @@index([user_id])
+  @@index([spoc_id])
+  @@map("login_challenges")
+}
+
+model PasswordReset {
+  id         String   @id @default(uuid()) @db.Uuid
+  user_id    String   @db.Uuid
+  token_hash String
+  expires_at DateTime
+  used       Boolean  @default(false)
+  created_at DateTime @default(now())
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@index([user_id])
+  @@map("password_resets")
+}
+
+model TokenBlacklist {
+  id         String   @id @default(uuid()) @db.Uuid
+  token_hash String   @unique
+  expires_at DateTime @db.Timestamptz
+  created_at DateTime @default(now()) @db.Timestamptz
+
+  @@index([expires_at])
+  @@map("token_blacklist")
+}
+
+model AuditLog {
+  id         String   @id @default(uuid()) @db.Uuid
+  user_id    String?  @db.Uuid
+  action     String
+  details    Json?
+  ip_address String?
+  user_agent String?
+  created_at DateTime @default(now())
+
+  user User? @relation(fields: [user_id], references: [id], onDelete: SetNull)
+
+  @@index([created_at(sort: Desc)])
+  @@index([action])
+  @@map("audit_logs")
+}
+
+model Event {
+  id               String    @id @default(uuid()) @db.Uuid
+  title            String
+  date             DateTime  @db.Date
+  time             DateTime? @db.Time
+  end_time         DateTime? @db.Time // used for member meetings: the window the 15-minute slots are cut from
+  location         String?
+  description      String?
+  calendly_link    String? // old Cal ID link: no longer used or shown (column kept, nothing deleted)
+  meetings_enabled Boolean   @default(false)
+  meeting_places   String[]  @default([]) // places members can pick for a meeting, e.g. Lounge
+  agenda           Json      @default("[]") // sessions [{ start: "10:00", end: "10:45", title }]: no member meetings during them
+  image_url        String?
+  tags             String[]  @default([]) // interest tags, e.g. golf: relationship managers are told who may like it
+  kind             EventKind @default(ILC)
+  external_url     String? // an ET Edge event's own website
+  created_by       String?   @db.Uuid
+  created_at       DateTime  @default(now())
+  updated_at       DateTime  @updatedAt
+
+  creator       User?            @relation(fields: [created_by], references: [id], onDelete: SetNull)
+  bookings      Booking[]
+  rsvp_no       RsvpNo[]
+  interests     EtEdgeInterest[]
+  photos        EventPhoto[]
+  meetings      Meeting[]
+  meeting_slots MeetingSlot[]
+
+  @@index([date])
+  @@map("events")
+}
+
+model Booking {
+  id        String        @id @default(uuid()) @db.Uuid
+  event_id  String        @db.Uuid
+  user_id   String        @db.Uuid
+  status    BookingStatus @default(CONFIRMED)
+  booked_at DateTime      @default(now())
+
+  event Event @relation(fields: [event_id], references: [id], onDelete: Cascade)
+  user  User  @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@unique([event_id, user_id])
+  @@index([user_id])
+  @@map("bookings")
+}
+
+model RsvpNo {
+  id         String   @id @default(uuid()) @db.Uuid
+  event_id   String   @db.Uuid
+  user_id    String   @db.Uuid
+  created_at DateTime @default(now())
+
+  event Event @relation(fields: [event_id], references: [id], onDelete: Cascade)
+  user  User  @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@unique([event_id, user_id])
+  @@index([user_id])
+  @@map("rsvp_no")
+}
+
+model MemberMessage {
+  id                 String   @id @default(uuid()) @db.Uuid
+  sender_id          String   @db.Uuid
+  recipient_id       String   @db.Uuid
+  message            String
+  attachment_name    String?
+  attachment_data    String? // not used (kept from the old app)
+  attachment_file_id String?  @db.Uuid // an uploaded file (private: only the two people can open it)
+  is_read            Boolean  @default(false)
+  created_at         DateTime @default(now())
+
+  sender    User @relation("sender", fields: [sender_id], references: [id], onDelete: Cascade)
+  recipient User @relation("recipient", fields: [recipient_id], references: [id], onDelete: Cascade)
+
+  @@index([sender_id])
+  @@index([recipient_id])
+  @@map("member_messages")
+}
+
+// A notification belongs to exactly one person: a member/admin (user_id) or a SPOC (spoc_id).
+// The database enforces "exactly one" with a check constraint.
+model Notification {
+  id         String   @id @default(uuid()) @db.Uuid
+  user_id    String?  @db.Uuid
+  spoc_id    String?  @db.Uuid
+  title      String
+  message    String?
+  type       String   @default("general") // approval, event, spoc, general
+  is_read    Boolean  @default(false)
+  created_at DateTime @default(now())
+
+  user User? @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  spoc Spoc? @relation(fields: [spoc_id], references: [id], onDelete: Cascade)
+
+  @@index([user_id, created_at(sort: Desc)])
+  @@index([spoc_id, created_at(sort: Desc)])
+  @@map("notifications")
+}
+
+model Announcement {
+  id         Int      @id @default(autoincrement())
+  title      String
+  content    String
+  type       String   @default("General")
+  is_active  Boolean  @default(true)
+  tags       String[] @default([])
+  created_by String?  @db.Uuid
+  created_at DateTime @default(now())
+
+  creator User? @relation(fields: [created_by], references: [id], onDelete: SetNull)
+
+  @@map("announcements")
+}
+
+model Resource {
+  id          String   @id @default(uuid()) @db.Uuid
+  title       String
+  description String?
+  link        String?
+  category    String   @default("Article")
+  image_url   String?
+  file_url    String?
+  file_id     String?  @db.Uuid // an uploaded document (private: opened through a short-lived link)
+  video_id    String?  @db.Uuid // an uploaded video (private)
+  view_only   Boolean  @default(false) // hide the Download button for the uploaded document
+  tags        String[] @default([])
+  created_by  String?  @db.Uuid
+  created_at  DateTime @default(now())
+
+  creator User? @relation(fields: [created_by], references: [id], onDelete: SetNull)
+
+  @@map("resources")
+}
+
+// ---- SPOC Operations: what a relationship manager tracks about each member -------------------------------
+// A member with no row yet simply has the defaults. The signals (renewal, silence, no-show ...) are worked
+// out from these fields by fixed rules, so only the facts are stored.
+model MemberOps {
+  user_id                  String    @id @db.Uuid
+  tier                     String    @default("Metro Full")
+  city                     String?
+  last_touchpoint_date     DateTime? @db.Date
+  consecutive_missed       Int       @default(0)
+  video_status             String    @default("Not Started")
+  article_status           String    @default("Not Started")
+  book_status              String    @default("Not Started")
+  renewal_status           String    @default("Not Started")
+  wishlist_captured        Boolean   @default(false)
+  first_intro_made         Boolean   @default(false)
+  mid_year_checkin_done    Boolean   @default(false)
+  book_entry_submitted     Boolean   @default(false)
+  anniversary_acknowledged Boolean   @default(false)
+  updated_at               DateTime  @updatedAt
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@map("member_ops")
+}
+
+// A signal someone marked as handled. It comes back only if it gets worse (a new signal code).
+model OpsSignalResolution {
+  id          String   @id @default(uuid()) @db.Uuid
+  user_id     String   @db.Uuid
+  signal_code String
+  resolved_by String? // id of the SPOC or Admin who resolved it (not a foreign key: SPOCs live in their own table)
+  resolved_at DateTime @default(now())
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@unique([user_id, signal_code])
+  @@map("ops_signal_resolutions")
+}
+
+// A short log of what happened with a member: a call, a meeting, a message. Never written to the audit log.
+// Something a member likes (golf, F1 ...), written by their relationship manager. Private: members never see it.
+model MemberInterest {
+  id         String   @id @default(uuid()) @db.Uuid
+  user_id    String   @db.Uuid
+  tag        String // as typed, e.g. "Golf"
+  tag_key    String // lower case, used for matching
+  created_by String?
+  created_at DateTime @default(now())
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@unique([user_id, tag_key])
+  @@index([tag_key])
+  @@map("member_interests")
+}
+
+// "Remind me on this date" about a member, for the relationship manager who wrote it.
+model OpsReminder {
+  id          String    @id @default(uuid()) @db.Uuid
+  user_id     String    @db.Uuid
+  spoc_id     String    @db.Uuid
+  remind_on   DateTime  @db.Date
+  text        String
+  notified_at DateTime?
+  created_at  DateTime  @default(now())
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@index([remind_on, notified_at])
+  @@index([spoc_id])
+  @@map("ops_reminders")
+}
+
+// The membership benefits (the "entitlement tracker"): what each tier gets per membership year. Set by an Admin.
+model BenefitType {
+  id         String   @id @default(uuid()) @db.Uuid
+  name       String
+  auto       String? // counted by the portal: events | intros | video | article | book; null = the SPOC marks each use
+  per_tier   Json     @default("{}") // { "Metro Full": 12, "Tier 2": 8, "Limited Access": 4 }
+  sort       Int      @default(0)
+  active     Boolean  @default(true) // removed benefits are kept (switched off) so past uses still make sense
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  uses BenefitUse[]
+
+  @@map("benefit_types")
+}
+
+// One use of a benefit by a member, marked by their relationship manager (or an Admin).
+model BenefitUse {
+  id         String   @id @default(uuid()) @db.Uuid
+  user_id    String   @db.Uuid
+  benefit_id String   @db.Uuid
+  used_on    DateTime @db.Date
+  note       String?
+  created_by String?  @db.Uuid
+  created_at DateTime @default(now())
+
+  user    User        @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  benefit BenefitType @relation(fields: [benefit_id], references: [id], onDelete: Cascade)
+
+  @@index([user_id, used_on])
+  @@map("benefit_uses")
+}
+
+// A member's year plan, edited by hand: extra checkpoints the relationship manager adds (on top of the five standard ones).
+model OpsPlanItem {
+  id         String   @id @default(uuid()) @db.Uuid
+  user_id    String   @db.Uuid
+  due_on     DateTime @db.Date
+  text       String
+  done       Boolean  @default(false)
+  created_by String?  @db.Uuid // the SPOC or staff member who added it
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@index([user_id, due_on])
+  @@map("ops_plan_items")
+}
+
+model OpsNote {
+  id          String   @id @default(uuid()) @db.Uuid
+  user_id     String   @db.Uuid
+  kind        String // Call, Meeting, Email, Message or Other
+  note        String
+  occurred_on DateTime @db.Date
+  author_name String // who wrote it (a SPOC or an Admin), kept as text because SPOCs have no user row
+  created_by  String?
+  created_at  DateTime @default(now())
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@index([user_id, occurred_on(sort: Desc)])
+  @@map("ops_notes")
+}
+
+// Every file that goes to S3. A person asks for an upload (PENDING), sends the file straight to S3, then confirms
+// it (READY: the server has checked the size and the real file type). Saving the thing it belongs to makes it
+// ATTACHED. Anything not attached within a day is deleted. Public files are pictures; everything else is private.
+model FileUpload {
+  id            String    @id @default(uuid()) @db.Uuid
+  key           String    @unique
+  kind          String // image, document, video or chat
+  is_public     Boolean   @default(false)
+  content_type  String
+  size          Int
+  original_name String
+  uploaded_by   String // id of the member, Admin or SPOC (no foreign key: SPOCs live in their own table)
+  uploader_role String
+  status        String    @default("PENDING") // PENDING, READY, ATTACHED, DELETED
+  entity_type   String? // resource, chat, event or glimpse
+  entity_id     String?
+  created_at    DateTime  @default(now())
+  attached_at   DateTime?
+
+  @@index([status, created_at])
+  @@index([entity_type, entity_id])
+  @@map("file_uploads")
+}
+
+model Designation {
+  id         String   @id @default(uuid()) @db.Uuid
+  name       String
+  name_key   String   @unique // lower-case, single-spaced copy of name: "ceo" and "CEO " are one entry
+  created_at DateTime @default(now())
+
+  @@map("designations")
+}
+
+model Glimpse {
+  id         String   @id @default(uuid()) @db.Uuid
+  photo_url  String
+  caption    String?
+  event_name String?
+  category   String   @default("General")
+  created_by String?  @db.Uuid
+  created_at DateTime @default(now())
+
+  creator       User?             @relation(fields: [created_by], references: [id], onDelete: SetNull)
+  bookmarks     GlimpseBookmark[]
+  member_photos EventPhoto[]
+
+  @@map("glimpses")
+}
+
+model GlimpseBookmark {
+  id         String   @id @default(uuid()) @db.Uuid
+  user_id    String   @db.Uuid
+  glimpse_id String   @db.Uuid
+  created_at DateTime @default(now())
+
+  user    User    @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  glimpse Glimpse @relation(fields: [glimpse_id], references: [id], onDelete: Cascade)
+
+  @@unique([user_id, glimpse_id])
+  @@index([user_id])
+  @@map("glimpse_bookmarks")
+}
+
+model GfDraftProgress {
+  user_id        String   @id @db.Uuid
+  values         Json     @default("{}")
+  completed_step Int      @default(1)
+  updated_at     DateTime @updatedAt
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@map("gf_draft_progress")
+}
+
+// Always exactly one row (id = true).
+model SystemSettings {
+  id                      Boolean   @id @default(true)
+  bulk_upload_hold_emails Boolean   @default(true)
+  ops_rules               Json? // the Operations rules an Admin changed; empty means the standard numbers
+  news_full_text          Boolean   @default(true) // true: articles open in full inside the portal; false: summary and a link only
+  news_synced_at          DateTime? // when the news feed was last read
+  news_ai_enabled         Boolean   @default(true) // AI summaries and topic tags for news (only works when an AI key is set)
+
+  @@map("system_settings")
+}
+
+model WpBridgeSession {
+  id            String   @id @default(uuid()) @db.Uuid
+  session_token String   @unique
+  user_id       String   @db.Uuid
+  expires_at    DateTime @db.Timestamptz
+  created_at    DateTime @default(now()) @db.Timestamptz
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@map("wp_bridge_sessions")
+}
+
+// The industries a member can pick. `et_categories` are the ET Insights categories that count as this industry (used for
+// the news later); `related_ids` are the other industries that affect it (used to sort people and news).
+model Industry {
+  id            String   @id @default(uuid()) @db.Uuid
+  name          String   @unique
+  et_categories String[] @default([])
+  related_ids   String[] @default([]) @db.Uuid
+  sort          Int      @default(0)
+  created_at    DateTime @default(now())
+
+  members User[]
+
+  @@map("industries")
+}
+
+// A member pressed "I'm interested" on an ET Edge event. Their relationship manager follows it up.
+model EtEdgeInterest {
+  id         String         @id @default(uuid()) @db.Uuid
+  event_id   String         @db.Uuid
+  user_id    String         @db.Uuid
+  status     InterestStatus @default(NEW)
+  handled_by String? // id of the relationship manager or Admin who last changed the status (no foreign key: SPOCs live in their own table)
+  created_at DateTime       @default(now())
+  updated_at DateTime       @updatedAt
+
+  event Event @relation(fields: [event_id], references: [id], onDelete: Cascade)
+  user  User  @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@unique([event_id, user_id])
+  @@index([user_id])
+  @@index([status])
+  @@map("et_edge_interests")
+}
+
+// A photo a member took at an ILC event. It stays private (in its own folder) until their relationship manager approves it;
+// then it is copied into the gallery as a Glimpse, credited to the member.
+model EventPhoto {
+  id            String      @id @default(uuid()) @db.Uuid
+  event_id      String      @db.Uuid
+  user_id       String      @db.Uuid
+  file_id       String      @db.Uuid // the private upload (no foreign key: files are tracked on their own)
+  status        PhotoStatus @default(PENDING)
+  reject_reason String?
+  reviewed_by   String? // id of the relationship manager or Admin who decided (no foreign key: SPOCs live in their own table)
+  reviewed_at   DateTime?
+  glimpse_id    String?     @db.Uuid
+  created_at    DateTime    @default(now())
+
+  event   Event    @relation(fields: [event_id], references: [id], onDelete: Cascade)
+  user    User     @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  glimpse Glimpse? @relation(fields: [glimpse_id], references: [id], onDelete: SetNull)
+
+  @@index([event_id, user_id])
+  @@index([status])
+  @@map("event_photos")
+}
+
+// A 15-minute meeting between two members who are both attending an ILC event.
+model Meeting {
+  id           String        @id @default(uuid()) @db.Uuid
+  event_id     String        @db.Uuid
+  requester_id String        @db.Uuid
+  recipient_id String        @db.Uuid
+  slot_start   DateTime // the real moment (UTC); the slot is 15 minutes long
+  place        String
+  note         String?
+  status       MeetingStatus @default(PENDING)
+  replaced_by  String?       @db.Uuid // when "another time" was suggested, the new request
+  reminded_at  DateTime?
+  responded_at DateTime?
+  created_at   DateTime      @default(now())
+  updated_at   DateTime      @updatedAt
+
+  event     Event         @relation(fields: [event_id], references: [id], onDelete: Cascade)
+  requester User          @relation("meetingRequester", fields: [requester_id], references: [id], onDelete: Cascade)
+  recipient User          @relation("meetingRecipient", fields: [recipient_id], references: [id], onDelete: Cascade)
+  slots     MeetingSlot[]
+
+  @@index([event_id])
+  @@index([requester_id])
+  @@index([recipient_id])
+  @@index([status, slot_start])
+  @@map("meetings")
+}
+
+// One row per person per held time. The unique key makes double-booking impossible, even for simultaneous clicks.
+// Rows exist only while the meeting is waiting or accepted.
+model MeetingSlot {
+  id         String   @id @default(uuid()) @db.Uuid
+  meeting_id String   @db.Uuid
+  event_id   String   @db.Uuid
+  user_id    String   @db.Uuid
+  slot_start DateTime
+
+  meeting Meeting @relation(fields: [meeting_id], references: [id], onDelete: Cascade)
+  event   Event   @relation(fields: [event_id], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@unique([user_id, event_id, slot_start])
+  @@index([meeting_id])
+  @@map("meeting_slots")
+}
+
+// A few answers copied from the onboarding form so lists stay fast (birthdays, diet, city). WordPress stays the source.
+model MemberFacts {
+  user_id      String    @id @db.Uuid
+  dob          DateTime? @db.Date
+  diet         String?
+  restrictions String?
+  city         String?
+  updated_at   DateTime  @updatedAt
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@map("member_facts")
+}
+
+// A relationship manager marked a "My day" item as done, or snoozed it until a date.
+model SpocTaskState {
+  id            String    @id @default(uuid()) @db.Uuid
+  spoc_id       String    @db.Uuid
+  task_key      String
+  snoozed_until DateTime? @db.Date
+  done_at       DateTime?
+  updated_at    DateTime  @updatedAt
+
+  spoc Spoc @relation(fields: [spoc_id], references: [id], onDelete: Cascade)
+
+  @@unique([spoc_id, task_key])
+  @@map("spoc_task_states")
+}
+
+// A business article from ET Insights, copied once and kept for six months. `content_html` is cleaned of anything unsafe.
+model NewsArticle {
+  id              String    @id @default(uuid()) @db.Uuid
+  wp_id           Int       @unique
+  title           String
+  excerpt         String?
+  content_html    String?
+  image_url       String?
+  source_url      String
+  published_at    DateTime
+  modified_at     DateTime
+  industry_ids    String[]  @default([]) @db.Uuid // the portal industries this article is about
+  industry_names  String[]  @default([])
+  themes          String[]  @default([]) // topics such as AI or Policy
+  reading_minutes Int       @default(1)
+  ai_summary      String? // 2-3 line summary written by the AI (null: none yet, or the AI is off)
+  ai_tags         String[]  @default([]) // up to 3 topics the AI picked from the portal's own list
+  ai_done_at      DateTime? // when the AI looked at it (null: not yet)
+  created_at      DateTime  @default(now())
+
+  saves    NewsSave[]
+  comments NewsComment[]
+
+  @@index([published_at(sort: Desc)])
+  @@map("news_articles")
+}
+
+model NewsSave {
+  id         String   @id @default(uuid()) @db.Uuid
+  article_id String   @db.Uuid
+  user_id    String   @db.Uuid
+  created_at DateTime @default(now())
+
+  article NewsArticle @relation(fields: [article_id], references: [id], onDelete: Cascade)
+  user    User        @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@unique([article_id, user_id])
+  @@index([user_id])
+  @@map("news_saves")
+}
+
+// A comment under an article. Every member can read it and sees who wrote it. Admins can remove any comment.
+model NewsComment {
+  id         String   @id @default(uuid()) @db.Uuid
+  article_id String   @db.Uuid
+  user_id    String   @db.Uuid
+  body       String
+  created_at DateTime @default(now())
+
+  article NewsArticle @relation(fields: [article_id], references: [id], onDelete: Cascade)
+  user    User        @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@index([article_id, created_at])
+  @@map("news_comments")
+}
+
+// One issue of the ILC magazine. The PDF is private (members read it inside the portal); the cover is a public picture.
+model Magazine {
+  id             String   @id @default(uuid()) @db.Uuid
+  title          String
+  issue_month    DateTime @db.Date // the first day of the month of the issue
+  description    String?
+  cover_url      String?
+  file_id        String?  @db.Uuid // the private PDF
+  allow_download Boolean  @default(false)
+  published      Boolean  @default(true)
+  created_by     String?  @db.Uuid
+  created_at     DateTime @default(now())
+  updated_at     DateTime @updatedAt
+
+  progress MagazineProgress[]
+
+  @@index([issue_month(sort: Desc)])
+  @@map("magazines")
+}
+
+// The last page a member read, so the magazine opens where they stopped.
+model MagazineProgress {
+  magazine_id String   @db.Uuid
+  user_id     String   @db.Uuid
+  page        Int
+  updated_at  DateTime @updatedAt
+
+  magazine Magazine @relation(fields: [magazine_id], references: [id], onDelete: Cascade)
+  user     User     @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@id([magazine_id, user_id])
+  @@map("magazine_progress")
+}
+
+// One row for each WhatsApp notice we tried to send. Used for the per-member limit and for counts. It holds no
+// phone number and no message text.
+model WhatsappSend {
+  id         String   @id @default(uuid()) @db.Uuid
+  user_id    String?  @db.Uuid // a member, or
+  spoc_id    String?  @db.Uuid // a relationship manager
+  template   String
+  result     String // sent, or the reason it was not sent
+  created_at DateTime @default(now())
+
+  user User? @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  spoc Spoc? @relation(fields: [spoc_id], references: [id], onDelete: Cascade)
+
+  @@index([user_id, template, created_at])
+  @@index([spoc_id, template, created_at])
+  @@map("whatsapp_sends")
+}
