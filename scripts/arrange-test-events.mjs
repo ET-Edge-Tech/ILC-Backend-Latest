@@ -146,6 +146,17 @@ await prisma.$transaction(
   { timeout: 60_000 },
 );
 
+// Test messages that named the old demo events now name the real sessions.
+const texts = [
+  ['Lovely meeting you at the Mixer, Rohan.', 'Lovely meeting you at the Building Escape Velocity session, Rohan.'],
+  ['Likewise, Meera. Are you coming to the Strategy Roundtable?', 'Likewise, Meera. Are you coming to Markets, Macro and where the capital flows?'],
+  ['Yes! I have sent you a meeting request for 11:30.', 'Yes! I have sent you a meeting request for 11:30.'],
+  ['Rohan, are you playing at the Golf Day? Let us make a four.', 'Rohan, are you going to Playing The Long Game tomorrow? Let us go together.'],
+];
+for (const [from, to] of texts) await prisma.memberMessage.updateMany({ where: { message: from }, data: { message: to } });
+await prisma.notification.updateMany({ where: { title: 'Welcome back' }, data: { message: 'Leading Through Crisis is on today, and Meera has asked you for a meeting at Markets, Macro.' } });
+await prisma.announcement.updateMany({ where: { title: 'ILC Golf Day: registrations open' }, data: { title: 'Sports and golf mornings for members', content: 'Join fellow members for Playing The Long Game and our golf mornings. Book your place in Events.' } });
+
 const list = await prisma.event.findMany({ orderBy: { date: 'asc' }, select: { title: true, date: true, kind: true, _count: { select: { bookings: true } } } });
 console.log('\nEvents now (oldest first):');
 for (const e of list) console.log(`  ${e.date.toISOString().slice(0, 10)}  ${e.kind === 'ET_EDGE' ? '[ET Edge] ' : ''}${e.title}${e._count.bookings ? `  (${e._count.bookings} booked)` : ''}`);

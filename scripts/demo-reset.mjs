@@ -18,6 +18,7 @@ if (isProd) {
   process.exit(1);
 }
 import crypto from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import bcrypt from 'bcryptjs';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import { DeleteObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
@@ -461,6 +462,16 @@ if (summitPass) {
   await prisma.benefitUse.createMany({ data: ids.map((u) => ({ user_id: u.id, benefit_id: summitPass.id, used_on: day(-45), note: 'ILC Annual Summit 2026' })) });
 }
 
-console.log('\nDone: 1 Admin, 2 relationship managers, 8 members, 9 events, 7 Knowledge items, 8 Glimpses photos, 4 announcements and a magazine issue.');
-console.log('Logins and what to test: docs/ILC_Test_Logins.md');
 await prisma.$disconnect();
+
+// Finally the REAL events: the 2026 sessions from the ILC website replace the placeholder events above, 6 of them on
+// test dates (scripts/import-website-2026.mjs, then scripts/arrange-test-events.mjs).
+for (const step of ['scripts/import-website-2026.mjs', 'scripts/arrange-test-events.mjs']) {
+  const r = spawnSync(process.execPath, [step, '--yes'], { stdio: 'inherit' });
+  if (r.status !== 0) {
+    console.error(`\n${step} did not finish. Run it yourself: node ${step} --yes`);
+    process.exit(1);
+  }
+}
+console.log('\nDone: 1 Admin, 2 relationship managers, 8 members, the 13 website events (6 on test dates), Knowledge, announcements and a magazine issue.');
+console.log('Logins and what to test: docs/ILC_Test_Logins.md');
