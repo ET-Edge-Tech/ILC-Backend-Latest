@@ -66,6 +66,10 @@ const schema = z.object({
 
   // Where business news is read from (public WordPress pages). The sync is switched off for the automatic tests.
   NEWS_SOURCE_URL: z.string().url().default('https://etedge-insights.com'),
+  // A second news site, shown under its own "CIO&Leader" category. Empty = not read.
+  // ET Edge's large-scale meetings, added to Events each morning. Empty = not read.
+  ETEDGE_SOURCE_URL: z.preprocess((v) => (v === '' ? null : v), z.string().url().nullable().default('https://et-edge.com')),
+  CIO_SOURCE_URL: z.preprocess((v) => (v === '' ? null : v), z.string().url().nullable().default('https://www.cioandleader.com')),
   NEWS_SYNC_ENABLED: z
     .enum(['true', 'false'])
     .default('true')

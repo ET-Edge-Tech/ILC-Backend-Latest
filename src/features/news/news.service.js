@@ -1,4 +1,5 @@
 import { prisma } from '../../lib/db.js';
+import { CIO_THEME } from './news.sync.js';
 import { audit } from '../../lib/audit.js';
 import { forbidden, notFound } from '../../lib/errors.js';
 import { aiEnabled } from '../../lib/ai.js';
@@ -80,10 +81,15 @@ export async function listArticles(user, { filter, theme, page }) {
 
 // The most used topics in the last six months, for the filter pills.
 export async function listThemes() {
-  const rows = await prisma.newsArticle.findMany({ where: { published_at: { gte: since() } }, select: { themes: true }, take: 1000 });
+  // CIO&Leader is its own category and always comes first; the other topics come from ET Insights.
+  const [rows, cio] = await Promise.all([
+    prisma.newsArticle.findMany({ where: { source: 'etinsights', published_at: { gte: since() } }, select: { themes: true }, orderBy: { published_at: 'desc' }, take: 1000 }),
+    prisma.newsArticle.count({ where: { source: 'cioandleader', published_at: { gte: since() } } }),
+  ]);
   const counts = new Map();
-  for (const r of rows) for (const t of r.themes) counts.set(t, (counts.get(t) ?? 0) + 1);
-  return [...counts].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)).slice(0, 12);
+  for (const r of rows) for (const t of r.themes) if (t !== CIO_THEME) counts.set(t, (counts.get(t) ?? 0) + 1);
+  const top = [...counts].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+  return [...(cio ? [{ name: CIO_THEME, count: cio }] : []), ...top].slice(0, 12);
 }
 
 export async function getArticle(user, id) {
@@ -162,15 +168,18 @@ export async function deleteComment(user, req, commentId) {
 // ---- Admin -------------------------------------------------------------------------------------------------------------
 
 export async function adminStatus() {
-  const [settings, count, summarised] = await Promise.all([
+  const [settings, count, summarised, cio] = await Promise.all([
     prisma.systemSettings.upsert({ where: { id: true }, create: { id: true }, update: {} }),
     prisma.newsArticle.count(),
     prisma.newsArticle.count({ where: { ai_summary: { not: null } } }),
+    prisma.newsArticle.count({ where: { source: 'cioandleader' } }),
   ]);
   return {
     full_text: settings.news_full_text,
     synced_at: settings.news_synced_at,
     articles: count,
+    sources: { etinsights: count - cio, cioandleader: cio },
+    cio_synced_at: settings.news_cio_synced_at,
     ai_enabled: settings.news_ai_enabled,
     ai_configured: aiEnabled(), // a key is set on the server (the key itself is never sent)
     ai_summarised: summarised,

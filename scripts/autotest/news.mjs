@@ -1,7 +1,8 @@
 // Tests for step 7: business news from ET Insights. The tests start a tiny FAKE copy of the feed on port 4012,
 // so the real website is never touched. Covers reading the feed, cleaning the text, "For you" order, save, comments.
 import http from 'node:http';
-import { cleanArticleHtml, decodeEntities, plainText, syncNews } from '../../src/features/news/news.sync.js';
+import { CIO_THEME, cleanArticleHtml, decodeEntities, plainText, syncNews, toCioRow } from '../../src/features/news/news.sync.js';
+import { readEventPage } from '../../src/features/events/etedge.import.js';
 
 export async function runNews(h) {
   const { get, post, put, del, t, group, fail, eq, truthy, status, bad, prisma, tokens, admin, makeMember, login } = h;
@@ -73,7 +74,7 @@ export async function runNews(h) {
   });
   await new Promise((r) => server.listen(4012, '127.0.0.1', r));
 
-  const byWp = (id) => prisma.newsArticle.findUnique({ where: { wp_id: id } });
+  const byWp = (id) => prisma.newsArticle.findUnique({ where: { source_wp_id: { source: 'etinsights', wp_id: id } } });
   const people = {};
 
   try {
@@ -245,6 +246,39 @@ export async function runNews(h) {
       await eventually(async () => (await prisma.auditLog.count({ where: { action: 'NEWS_COMMENT_DELETED' } })) >= 2, 'removals are logged');
       const logs = await prisma.auditLog.findMany({ where: { action: { startsWith: 'NEWS_COMMENT' } } });
       truthy(!JSON.stringify(logs).includes('SECRET-COMMENT-TEXT'), 'the comment text is not in the audit log');
+    });
+
+    await t('NW-11 [CIO&Leader] its articles get the CIO&Leader category, come first in the filters, and can be filtered', async () => {
+      const SITE = 'https://www.cioandleader.com';
+      const raw = { id: 1, date_gmt: iso(2), modified_gmt: iso(2), link: `${SITE}/a-1/`, title: { rendered: 'CIOs &amp; AI' }, excerpt: { rendered: '<p>Short</p>' }, content: { rendered: '<p>Body</p><script>x</script>' } };
+      const row = toCioRow(raw, SITE);
+      eq([row.source, row.wp_id, row.title, row.themes, row.industry_ids, row.content_html], ['cioandleader', 1, 'CIOs & AI', [CIO_THEME], [], '<p>Body</p>']);
+      eq(toCioRow({ ...raw, link: 'https://elsewhere.example/x/' }, SITE), null, 'a post from another site is skipped');
+      eq(toCioRow(raw, null), null, 'nothing is read when the site is switched off');
+      // The same post number as ET Insights post 1: both are kept, as separate articles.
+      const { source: _s, ...rest } = row;
+      await prisma.newsArticle.create({ data: { ...rest, source: 'cioandleader' } });
+      truthy(await byWp(1), 'the ET Insights article 1 is still there');
+      const themes = (await get('/news/themes', people.reader.token)).body.themes;
+      eq(themes[0], { name: CIO_THEME, count: 1 }, 'CIO&Leader is the first filter');
+      eq((await get(`/news?filter=theme&theme=${encodeURIComponent(CIO_THEME)}`, people.reader.token)).body.articles.map((a) => a.title), ['CIOs & AI']);
+      const st = await get('/news/admin/status', admin);
+      eq(st.body.sources.cioandleader, 1);
+      eq(st.body.sources.etinsights, st.body.articles - 1);
+      await prisma.newsArticle.deleteMany({ where: { source: 'cioandleader' } });
+    });
+
+    await t('NW-12 [ET Edge summits] the date, time and place are read from an ET Edge event page', async () => {
+      const page = (s) => `<html><script>var Date=1;</script><div>Date</div><span>${s}</span></html>`;
+      eq(readEventPage(page('Date Dec 18 2026 Time 10:00 am - 6:05 pm Labels Summit Location Mumbai Category Summits')), {
+        date: '2026-12-18',
+        time: new Date('1970-01-01T10:00:00.000Z'),
+        end_time: new Date('1970-01-01T18:05:00.000Z'),
+        location: 'Mumbai',
+      });
+      eq(readEventPage(page('Date Jan 5 - 6 2027 Time 12:30 pm Location New Delhi Organizer ET Edge')), { date: '2027-01-05', time: new Date('1970-01-01T12:30:00.000Z'), end_time: null, location: 'New Delhi' });
+      eq(readEventPage(page('Date Nov 27 2026 Location Aamby Valley, Lonavala Other Locations Location Name Category Summits')).location, 'Aamby Valley, Lonavala');
+      eq(readEventPage(page('No date here')), null);
     });
   } finally {
     await new Promise((r) => server.close(r));

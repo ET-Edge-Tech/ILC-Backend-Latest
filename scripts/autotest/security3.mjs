@@ -24,6 +24,11 @@ export async function runSecurity3(h) {
   const mainSuper = (await get('/auth/me', superAdmin)).body.user.id;
   const superAlerts = (title) => prisma.notification.count({ where: { user_id: mainSuper, title: `Security: ${title}` } });
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  // Alerts are written in the background: keep checking for up to 3 seconds.
+  const alertsReach = async (title, want) => {
+    for (let i = 0; i < 30 && (await superAlerts(title)) < want; i += 1) await wait(100);
+    return superAlerts(title);
+  };
 
   group('43. Security (part 3): account protections');
 
@@ -184,20 +189,17 @@ export async function runSecurity3(h) {
     const access0 = await superAlerts('Access changed');
     status(await patch(`/admin/access/user/${a.id}`, { overrides: { 'storage.manage': false } }, superAdmin), 200);
     status(await patch(`/admin/access/user/${a.id}`, { overrides: {} }, superAdmin), 200);
-    await wait(150);
-    eq(await superAlerts('Access changed'), access0 + 2);
+    eq(await alertsReach('Access changed', access0 + 2), access0 + 2);
     const sa0 = await superAlerts('New Super Admin');
     status(await post('/admin/users', { email: 'newsuper@autotest.invalid', name: 'New Super', title: 'Owner', role: 'SUPER_ADMIN' }, superAdmin), 201);
-    await wait(150);
-    eq(await superAlerts('New Super Admin'), sa0 + 1);
+    eq(await alertsReach('New Super Admin', sa0 + 1), sa0 + 1);
     // Many failed sign-ins from one address: one alert, then quiet for an hour.
     forgetFailedSignIns();
     const ip0 = await superAlerts('Many failed sign-ins');
     const fired = [];
     for (let i = 0; i < IP_ALERT_AT + 5; i += 1) fired.push(recordFailedSignIn('203.0.113.77'));
     eq(fired.filter(Boolean).length, 1);
-    await wait(150);
-    eq(await superAlerts('Many failed sign-ins'), ip0 + 1);
+    eq(await alertsReach('Many failed sign-ins', ip0 + 1), ip0 + 1);
     eq(maskIp('203.0.113.77'), '203.0.x.x', 'only half the address is shown');
     const n = await prisma.notification.findFirst({ where: { title: 'Security: Many failed sign-ins' }, orderBy: { created_at: 'desc' } });
     truthy(!n.message.includes('113.77'), 'the full address is not stored in the alert');

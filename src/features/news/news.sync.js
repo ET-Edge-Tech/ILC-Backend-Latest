@@ -2,7 +2,7 @@ import sanitizeHtml from 'sanitize-html';
 import { prisma } from '../../lib/db.js';
 import { env } from '../../lib/env.js';
 
-// Reads business articles from ET Insights (public WordPress pages) and keeps the last six months in the portal.
+// Reads business articles from ET Insights and CIO&Leader (public WordPress pages) and keeps the last six months.
 // Only articles in the "Industry" categories are kept; "Brands Speak" and "Press Release" are left out.
 // The article text is cleaned of anything unsafe (scripts, forms, hidden code) before it is saved.
 
@@ -46,8 +46,8 @@ export function cleanArticleHtml(html) {
   }).trim();
 }
 
-async function getJson(path) {
-  const res = await fetch(`${env.NEWS_SOURCE_URL.replace(/\/+$/, '')}${path}`, {
+async function getJson(path, base = env.NEWS_SOURCE_URL) {
+  const res = await fetch(`${base.replace(/\/+$/, '')}${path}`, {
     headers: { 'User-Agent': 'ILC-Portal/1.0', Accept: 'application/json' },
     signal: AbortSignal.timeout(20_000),
     redirect: 'error', // never follow a redirect to somewhere else
@@ -82,9 +82,9 @@ async function loadCategories() {
   return new Map(all.map((c) => [c.id, { id: c.id, name: decodeEntities(c.name), parent: c.parent }]));
 }
 
-const sameOrigin = (url) => {
+const sameOrigin = (url, base = env.NEWS_SOURCE_URL) => {
   try {
-    return new URL(url).origin === new URL(env.NEWS_SOURCE_URL).origin;
+    return new URL(url).origin === new URL(base).origin;
   } catch {
     return false;
   }
@@ -128,11 +128,44 @@ export function toRow(post, cats, industryParentId, industries, tagMap = new Map
   };
 }
 
-// Reads new and changed articles. Safe to run twice at once: the second call does nothing.
+// Reads new and changed articles from every news site. Safe to run twice at once: the second call does nothing.
+// One site failing never stops the other.
 export async function syncNews() {
   if (running) return { skipped: true, fetched: 0, saved: 0, removed: 0 };
   running = true;
   try {
+    let et = { fetched: 0, saved: 0 };
+    let cio = { fetched: 0, saved: 0 };
+    let failed = null;
+    try {
+      et = await syncEtInsights();
+    } catch (err) {
+      failed = err;
+      console.error('ET Insights read failed:', err.message);
+    }
+    if (env.CIO_SOURCE_URL) {
+      try {
+        cio = await syncCioAndLeader();
+      } catch (err) {
+        failed = failed ?? err;
+        console.error('CIO&Leader read failed:', err.message);
+      }
+    }
+    if (failed && et.fetched + cio.fetched === 0) throw failed;
+    // Older than six months: removed, unless a member saved it or commented on it.
+    const cutoff = new Date(Date.now() - KEEP_DAYS * 86_400_000);
+    const removed = await prisma.newsArticle.deleteMany({ where: { published_at: { lt: cutoff }, saves: { none: {} }, comments: { none: {} } } });
+    const fetched = et.fetched + cio.fetched;
+    const saved = et.saved + cio.saved;
+    console.log(`News sync: ${fetched} read, ${saved} kept (CIO&Leader ${cio.saved}), ${removed.count} removed`); // counts only
+    return { skipped: false, fetched, saved, removed: removed.count, cio_saved: cio.saved };
+  } finally {
+    running = false;
+  }
+}
+
+async function syncEtInsights() {
+  {
     const cats = await loadCategories();
     const parent = [...cats.values()].find((c) => c.name.toLowerCase() === 'industry' && c.parent === 0);
     if (!parent) throw new Error('The news feed has no Industry category');
@@ -165,18 +198,74 @@ export async function syncNews() {
         const row = toRow(post, cats, parent.id, industries, tagMap);
         if (!row) continue;
         const { wp_id, ...data } = row;
-        await prisma.newsArticle.upsert({ where: { wp_id }, create: row, update: data });
+        await prisma.newsArticle.upsert({ where: { source_wp_id: { source: 'etinsights', wp_id } }, create: { ...row, source: 'etinsights' }, update: data });
         saved += 1;
       }
       if (posts.length < PER_PAGE) break;
     }
-
-    // Older than six months: removed, unless a member saved it or commented on it.
-    const removed = await prisma.newsArticle.deleteMany({ where: { published_at: { lt: cutoff }, saves: { none: {} }, comments: { none: {} } } });
     await prisma.systemSettings.update({ where: { id: true }, data: { news_synced_at: startedAt } });
-    console.log(`News sync: ${fetched} read, ${saved} kept, ${removed.count} removed`); // counts only
-    return { skipped: false, fetched, saved, removed: removed.count };
-  } finally {
-    running = false;
+    return { fetched, saved };
   }
+}
+
+// ---- CIO&Leader --------------------------------------------------------------------------------------------------
+
+export const CIO_THEME = 'CIO&Leader'; // its category in News
+const CIO_MAX_PAGES = 40;
+
+// One CIO&Leader post -> the row we keep. Every article gets the "CIO&Leader" category; no industry.
+export function toCioRow(post, site = env.CIO_SOURCE_URL) {
+  if (!site || !sameOrigin(post.link, site)) return null;
+  const html = cleanArticleHtml(post.content?.rendered);
+  const text = plainText(html);
+  const excerpt = plainText(post.excerpt?.rendered).slice(0, 500) || text.slice(0, 300) || null;
+  const media = post._embedded?.['wp:featuredmedia']?.[0]?.source_url;
+  const image_url = typeof media === 'string' && media.startsWith('https://') ? media : null;
+  const words = (text || excerpt || '').split(/\s+/).filter(Boolean).length;
+  return {
+    source: 'cioandleader',
+    wp_id: post.id,
+    title: plainText(post.title?.rendered).slice(0, 300) || 'Untitled',
+    excerpt,
+    content_html: html || null,
+    image_url,
+    source_url: post.link,
+    published_at: new Date(`${post.date_gmt}Z`),
+    modified_at: new Date(`${post.modified_gmt ?? post.date_gmt}Z`),
+    industry_ids: [],
+    industry_names: [],
+    themes: [CIO_THEME],
+    reading_minutes: Math.max(1, Math.ceil(words / 200)),
+  };
+}
+
+async function syncCioAndLeader() {
+  const settings = await prisma.systemSettings.upsert({ where: { id: true }, create: { id: true }, update: {} });
+  const cutoff = new Date(Date.now() - KEEP_DAYS * 86_400_000);
+  const since = settings.news_cio_synced_at ? new Date(settings.news_cio_synced_at.getTime() - 3_600_000) : null;
+  const startedAt = new Date();
+  let fetched = 0;
+  let saved = 0;
+  for (let page = 1; page <= CIO_MAX_PAGES; page += 1) {
+    const q = new URLSearchParams({ per_page: String(PER_PAGE), page: String(page), orderby: 'date', order: 'desc', after: cutoff.toISOString().slice(0, 19), _embed: 'wp:featuredmedia' });
+    if (since) q.set('modified_after', since.toISOString().slice(0, 19));
+    let posts;
+    try {
+      posts = await getJson(`/wp-json/wp/v2/posts?${q.toString()}`, env.CIO_SOURCE_URL);
+    } catch (err) {
+      if (page > 1 && /answered 400/.test(err.message)) break; // asked past the last page
+      throw err;
+    }
+    fetched += posts.length;
+    for (const post of posts) {
+      const row = toCioRow(post);
+      if (!row) continue;
+      const { source, wp_id, ...data } = row;
+      await prisma.newsArticle.upsert({ where: { source_wp_id: { source, wp_id } }, create: row, update: data });
+      saved += 1;
+    }
+    if (posts.length < PER_PAGE) break;
+  }
+  await prisma.systemSettings.update({ where: { id: true }, data: { news_cio_synced_at: startedAt } });
+  return { fetched, saved };
 }

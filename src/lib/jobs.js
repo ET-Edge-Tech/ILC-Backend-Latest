@@ -12,6 +12,7 @@ import { enrichArticles } from '../features/news/news.ai.js';
 import { env } from './env.js';
 import { sendMeetingReminders } from '../features/meetings/meetings.service.js';
 import { refreshMemberFacts } from '../features/gf/gf.progress.js';
+import { importEtEdgeSummits } from '../features/events/etedge.import.js';
 
 // What each named job does. The names are the keys of `job_times` in Ops Settings.
 const JOBS = {
@@ -80,6 +81,15 @@ export function startJobs() {
       refreshMemberFacts()
         .then((r) => console.log(`Form facts copied: ${r.updated} members (${r.skipped} without a sent form)`))
         .catch((err) => console.error('Form facts copy failed:', err.message));
+    },
+    { timezone: 'Asia/Kolkata' },
+  );
+
+  // 06:15: add ET Edge's new large-scale meetings (summits) to Events, and follow any date or place changes.
+  cron.schedule(
+    '15 6 * * *',
+    () => {
+      importEtEdgeSummits().catch((err) => console.error('ET Edge summits read failed:', err.message));
     },
     { timezone: 'Asia/Kolkata' },
   );

@@ -35,6 +35,8 @@ Object.assign(process.env, {
   STORAGE_DRIVER: 'fake',
   // The news feed is read from a tiny fake site that the tests start themselves; the automatic timer is off.
   NEWS_SOURCE_URL: 'http://127.0.0.1:4012',
+  CIO_SOURCE_URL: '',
+  ETEDGE_SOURCE_URL: '',
   NEWS_SYNC_ENABLED: 'false',
   // WhatsApp goes to a fake Interakt started by the tests, never to the real one, and only to the test number.
   INTERAKT_API_KEY: 'test-key',
