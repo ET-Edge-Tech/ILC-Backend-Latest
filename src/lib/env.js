@@ -17,10 +17,11 @@ const schema = z.object({
     .transform((v) => v === 'true'),
   // Database connections the API may use at once (the database server must allow at least this many, plus a few).
   DB_POOL_SIZE: z.coerce.number().int().min(5).max(200).default(40),
-  // Staff (Super Admin, Admin, relationship manager) sign in with their password AND a code sent by email.
+  // Staff sign-in code: when true, Super Admins, Admins and relationship managers also type a code sent by email.
+  // Off by default (the owner's decision): everyone signs in with email and password only.
   STAFF_2FA_ENABLED: z
     .enum(['true', 'false'])
-    .default('true')
+    .default('false')
     .transform((v) => v === 'true'),
   // Staff are signed out after this many minutes without any activity (members keep their 24-hour sign-in).
   STAFF_IDLE_MINUTES: z.coerce.number().int().min(5).max(24 * 60).default(120),
