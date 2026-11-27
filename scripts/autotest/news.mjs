@@ -2,7 +2,7 @@
 // so the real website is never touched. Covers reading the feed, cleaning the text, "For you" order, save, comments.
 import http from 'node:http';
 import { CIO_THEME, cleanArticleHtml, decodeEntities, plainText, syncNews, toCioRow } from '../../src/features/news/news.sync.js';
-import { readEventPage } from '../../src/features/events/etedge.import.js';
+import { readEventPage, readSummitLinks } from '../../src/features/events/etedge.import.js';
 
 export async function runNews(h) {
   const { get, post, put, del, t, group, fail, eq, truthy, status, bad, prisma, tokens, admin, makeMember, login } = h;
@@ -279,6 +279,16 @@ export async function runNews(h) {
       eq(readEventPage(page('Date Jan 5 - 6 2027 Time 12:30 pm Location New Delhi Organizer ET Edge')), { date: '2027-01-05', time: new Date('1970-01-01T12:30:00.000Z'), end_time: null, location: 'New Delhi' });
       eq(readEventPage(page('Date Nov 27 2026 Location Aamby Valley, Lonavala Other Locations Location Name Category Summits')).location, 'Aamby Valley, Lonavala');
       eq(readEventPage(page('No date here')), null);
+      const links = readSummitLinks(`
+        <a class="x" data-event-id="12604" aria-label="BFSI" href="https://et-edge.com/conferences/bfsi-leadership/">a</a>
+        <a data-event-id="12604" href="https://et-edge.com/other/">again</a>
+        <a data-event-id="10058" href="https://gcc-insights.et-edge.com/summit/2026-bangalore-dec/?a=1&amp;b=2">b</a>
+        <a data-event-id="7" href="javascript:alert(1)">bad</a>
+        <a data-event-id="8" href="http://insecure.example/">bad</a>`);
+      eq(Object.fromEntries(links), {
+        12604: 'https://et-edge.com/conferences/bfsi-leadership/',
+        10058: 'https://gcc-insights.et-edge.com/summit/2026-bangalore-dec/?a=1&b=2',
+      }, 'each summit gets its own website; unsafe links are left out');
     });
   } finally {
     await new Promise((r) => server.close(r));

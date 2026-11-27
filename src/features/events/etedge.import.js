@@ -51,6 +51,23 @@ export function readEventPage(html) {
   return { date, time: toClock(t?.[1]), end_time: toClock(t?.[2]), location: loc ? loc[1].trim() : null };
 }
 
+// The Large Scale Meetings page links each summit to its own website (e.g. et-edge.com/conferences/bfsi-leadership/).
+// Returns a map: ET Edge event number -> that website. Only https addresses are kept.
+export function readSummitLinks(html) {
+  const links = new Map();
+  for (const m of String(html ?? '').matchAll(/<a\b[^>]*\bdata-event-id="(\d+)"[^>]*\bhref="([^"]+)"/g)) {
+    const id = Number(m[1]);
+    const url = decodeEntities(m[2]).trim();
+    if (links.has(id) || !/^https:\/\/[^\s"'<>]+$/.test(url)) continue;
+    try {
+      links.set(id, new URL(url).toString());
+    } catch {
+      // not a real address: skipped
+    }
+  }
+  return links;
+}
+
 export async function importEtEdgeSummits() {
   if (!env.ETEDGE_SOURCE_URL || running) return { skipped: true, added: 0, updated: 0 };
   running = true;
@@ -58,6 +75,12 @@ export async function importEtEdgeSummits() {
     const q = new URLSearchParams({ mec_category: String(SUMMITS_CATEGORY), per_page: String(LOOK_AT), orderby: 'date', order: 'desc', _embed: 'wp:featuredmedia' });
     const posts = await get(`${base()}/wp-json/wp/v2/mec-events?${q.toString()}`, true);
     const today = new Date().toISOString().slice(0, 10);
+    let links = new Map();
+    try {
+      links = readSummitLinks(await get(`${base()}/large-scale-meetings/`, false));
+    } catch (err) {
+      console.error('ET Edge summit websites could not be read:', err.message); // the event pages are used instead
+    }
     const owner = await prisma.user.findFirst({ where: { role: 'SUPER_ADMIN' }, orderBy: { created_at: 'asc' }, select: { id: true } });
     let added = 0;
     let updated = 0;
@@ -83,7 +106,7 @@ export async function importEtEdgeSummits() {
         end_time: info.end_time,
         location: info.location,
         ...(image_url && { image_url }),
-        external_url: post.link,
+        external_url: links.get(post.id) ?? post.link, // the summit's own website, else its ET Edge page
       };
       const source_key = `etedge:${post.id}`;
       const existing = await prisma.event.findUnique({ where: { source_key }, select: { id: true } });
