@@ -13,6 +13,7 @@ import { runSpocTools } from './sptools.mjs';
 import { runSpocTools2 } from './sptools2.mjs';
 import { runNews } from './news.mjs';
 import { runMagazines } from './magazines.mjs';
+import { runMessages } from './messages.mjs';
 import { runWhatsApp } from './whatsapp.mjs';
 import { runWhatsAppGate } from './whatsapp2.mjs';
 import { runWhatsAppNotices } from './whatsapp3.mjs';
@@ -1149,6 +1150,7 @@ export async function runAll(base) {
   await runSpocTools2({ http, get, post, put, patch, del, t, group, fail, eq, truthy, status, oneOf, bad, prisma, tokens, admin, superAdmin, people, spocA, spocB, makeMember, approveMember, login, day, ctx });
   await runNews({ http, get, post, put, patch, del, t, group, fail, eq, truthy, status, oneOf, bad, prisma, tokens, admin, superAdmin, people, spocA, spocB, makeMember, approveMember, login, day, ctx });
   await runMagazines({ http, get, post, put, patch, del, t, group, fail, eq, truthy, status, oneOf, bad, prisma, tokens, admin, superAdmin, people, spocA, spocB, makeMember, approveMember, login, day, ctx });
+  await runMessages({ http, get, post, put, patch, del, t, group, fail, eq, truthy, status, oneOf, bad, prisma, tokens, admin, superAdmin, people, spocA, spocB, makeMember, approveMember, login, day, ctx });
   await runWhatsApp({ http, get, post, put, patch, del, t, group, fail, eq, truthy, status, oneOf, bad, prisma, tokens, admin, superAdmin, people, spocA, spocB, makeMember, approveMember, login, day, ctx });
   await runWhatsAppGate({ http, get, post, put, patch, del, t, group, fail, eq, truthy, status, oneOf, bad, prisma, tokens, admin, superAdmin, people, spocA, spocB, makeMember, approveMember, login, day, ctx });
   await runWhatsAppNotices({ http, get, post, put, patch, del, t, group, fail, eq, truthy, status, oneOf, bad, prisma, tokens, admin, superAdmin, people, spocA, spocB, makeMember, approveMember, login, day, ctx });

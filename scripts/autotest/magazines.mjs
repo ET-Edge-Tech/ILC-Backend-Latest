@@ -85,6 +85,7 @@ export async function runMagazines(h) {
     truthy(String(r.body).startsWith('%PDF'), 'a PDF');
     truthy((r.headers.get('content-disposition') ?? '').startsWith('inline'), 'opens in the reader, not as a download');
     eq(r.headers.get('x-content-type-options'), 'nosniff');
+    truthy(Number(r.headers.get('content-length')) > 100, 'the size is sent, so the reader can show a progress bar');
     bad(await get(`/magazines/${m.one.id}/file`), [401]);
     bad(await get(`/magazines/${m.draft.id}/file`, tokens.kavita), [404]);
     status(await get(`/magazines/${m.draft.id}/file`, admin), 200);

@@ -3,6 +3,7 @@ import { rateLimit } from 'express-rate-limit';
 import { auth } from '../../lib/auth.js';
 import { perm, rbac } from '../../lib/rbac.js';
 import * as service from './magazines.service.js';
+import { streamFile } from '../../lib/uploads.js';
 
 // Mounted at /api/magazines. Members, relationship managers and Admins read; Admins with content access add and change issues.
 const router = Router();
@@ -34,9 +35,8 @@ router.get('/:id', readers, async (req, res) => {
 
 // The PDF for the flip book reader (read inside the portal).
 router.get('/:id/file', readers, fileLimiter, async (req, res) => {
-  const bytes = await service.pdfBytes(req.user, req, service.idParam.parse(req.params).id);
-  res.set({ 'Content-Type': 'application/pdf', 'Cache-Control': 'private, max-age=300', 'Content-Disposition': 'inline; filename="magazine.pdf"', 'X-Content-Type-Options': 'nosniff' });
-  res.send(bytes);
+  const file = await service.pdfFile(req.user, req, service.idParam.parse(req.params).id);
+  await streamFile({ ...file, content_type: 'application/pdf', original_name: 'magazine.pdf' }, res, { cache: 'private, max-age=300' });
 });
 
 router.get('/:id/download', readers, fileLimiter, async (req, res) => {

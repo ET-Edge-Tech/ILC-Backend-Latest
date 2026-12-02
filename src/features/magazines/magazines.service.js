@@ -78,12 +78,13 @@ export async function getIssue(user, id) {
 }
 
 // The PDF itself, for the reader. Only signed-in people reach this, and only for an issue they may see.
-export async function pdfBytes(user, req, id) {
+// Returns the stored file; the route streams it to the reader (so the reader can show how much has arrived).
+export async function pdfFile(user, req, id) {
   const m = await load(user, id);
   const file = m.file_id ? await findFile(m.file_id) : null;
   if (!file) throw notFound('This issue has no file yet');
   audit(req, user.id, 'MAGAZINE_OPENED', { magazine_id: id });
-  return readFileBytes(file);
+  return file;
 }
 
 // The PDF to keep, only when the Admin allowed downloading for this issue. Every page carries the reader's name,

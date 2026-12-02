@@ -19,16 +19,56 @@ export function notFoundHandler(_req, res) {
   res.status(404).json({ error: 'Route not found' });
 }
 
+// Turns one validation problem into a plain sentence a person can act on ("Name is too long (at most 60 characters)"),
+// not Zod's wording ("name: Too big: expected string to have <=60 characters"). Sentences we wrote ourselves pass through.
+const humanize = (key) => {
+  const words = String(key).replace(/_/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').trim().toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+};
+
+export function friendlyIssue(issue) {
+  const path = issue.path ?? [];
+  const names = path.filter((p) => typeof p === 'string');
+  const last = names[names.length - 1] ?? '';
+  const row = path.find((p) => typeof p === 'number');
+  const label = last ? humanize(last) : 'This';
+  const prefix = row !== undefined ? `Row ${row + 1}: ` : '';
+  const say = (text) => `${prefix}${text}`;
+  const isId = /(^|_)id$|Id$/.test(last);
+  const msg = String(issue.message ?? '');
+
+  if (isId && /invalid|expected number|expected string/i.test(msg)) return 'That link is not valid.';
+  switch (issue.code) {
+    case 'invalid_type': {
+      const empty = /received (undefined|null)/i.test(msg);
+      if (empty) return say(`${label} is required`);
+      if (/received NaN/i.test(msg)) return say(`${label} must be a number`);
+      return say(`${label} is not in the right format`);
+    }
+    case 'too_big':
+      if (issue.origin === 'string') return say(`${label} is too long (at most ${issue.maximum} characters)`);
+      if (issue.origin === 'array') return say(`${label} has too many items (at most ${issue.maximum})`);
+      return say(`${label} must be at most ${issue.maximum}`);
+    case 'too_small':
+      if (issue.origin === 'string') return say(Number(issue.minimum) <= 1 ? `${label} is required` : `${label} is too short (at least ${issue.minimum} characters)`);
+      if (issue.origin === 'array') return say(Number(issue.minimum) <= 1 ? `Choose at least one ${label.toLowerCase()}` : `${label} needs at least ${issue.minimum} items`);
+      return say(`${label} must be at least ${issue.minimum}`);
+    case 'invalid_value':
+      return say(`Please choose a valid ${label.toLowerCase()}`);
+    case 'invalid_format':
+      if (issue.format === 'email') return say('Enter a valid email address');
+      if (issue.format === 'uuid') return 'That link is not valid.';
+      return say(`${label} is not in the right format`);
+    default:
+      // A sentence written in our own code needs no changes; a built-in one is made friendly above or named by field.
+      if (/^(Invalid|Required|Too |Expected|String must|Number must)/i.test(msg)) return say(last ? `${label} is not valid` : 'The request is not valid');
+      return say(msg);
+  }
+}
+
 export function errorHandler(err, _req, res, _next) {
   if (err instanceof ZodError) {
-    const first = err.issues[0];
-    // Messages we wrote are full sentences and need no field name. Built-in ones
-    // ("Invalid input", "Required", ...) do, so people know which field is meant.
-    const generic = /^(Invalid|Required|Too |Expected|String must|Number must)/i.test(
-      first.message,
-    );
-    const where = generic && first.path.length ? `${first.path.join('.')}: ` : '';
-    return res.status(400).json({ error: `${where}${first.message}` });
+    return res.status(400).json({ error: friendlyIssue(err.issues[0]) });
   }
   if (err instanceof AppError) {
     return res.status(err.status).json({ error: err.message });

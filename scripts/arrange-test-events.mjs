@@ -53,7 +53,8 @@ const PAST_DELHI_STYLE = 'Behind Bars'; // a second past event with mixed answer
 const PAST_BIG = 'Currency, Capital'; // many members attended (benefits counts)
 
 const websiteEvents = await prisma.event.findMany({ where: { image_url: { startsWith: WEBSITE } }, select: { id: true, title: true, date: true } });
-const demoEvents = await prisma.event.findMany({ where: { NOT: { image_url: { startsWith: WEBSITE } } }, select: { id: true, title: true } });
+// Events read from other sites (ET Edge summits, source_key set) are never treated as made-up demo events.
+const demoEvents = await prisma.event.findMany({ where: { source_key: null, OR: [{ image_url: null }, { NOT: { image_url: { startsWith: WEBSITE } } }] }, select: { id: true, title: true } });
 const demoGlimpses = await prisma.glimpse.count({ where: { NOT: { photo_url: { startsWith: WEBSITE } } } });
 const byTitle = (part) => websiteEvents.find((e) => e.title.includes(part));
 

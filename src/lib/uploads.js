@@ -397,12 +397,12 @@ export async function sweepUnattached(now = new Date()) {
 
 // Sends a private file from the store to the browser through this server, so the browser only ever sees the portal's
 // own address. Supports "Range" (part of a file), which videos need for playing and jumping ahead.
-export async function streamFile(row, res, { download = false, range } = {}) {
+export async function streamFile(row, res, { download = false, range, cache = 'private, no-store' } = {}) {
   const encoded = encodeURIComponent(row.original_name).replace(/['()]/g, escape);
   const base = {
     'Content-Type': row.content_type,
     'Content-Disposition': `${download ? 'attachment' : 'inline'}; filename*=UTF-8''${encoded}`,
-    'Cache-Control': 'private, no-store',
+    'Cache-Control': cache,
     'X-Content-Type-Options': 'nosniff',
     'Accept-Ranges': 'bytes',
   };
